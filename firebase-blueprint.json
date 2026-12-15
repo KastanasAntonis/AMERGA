@@ -1,0 +1,173 @@
+{
+  "entities": {
+    "AdminRole": {
+      "title": "AdminRole",
+      "description": "Authorized administrator account record for managing ΕΡΓΟΝ serial licenses.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "grantedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "grantedBy", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private authenticated user profile storing account metadata and bound serial license code.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "afm": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "activeLicenseCode": {
+          "type": "string",
+          "maxLength": 40,
+          "pattern": "^(|ERGON-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4})$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "admin"],
+          "maxLength": 16
+        },
+        "lastDeviceId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "afm", "phone", "activeLicenseCode", "role", "lastDeviceId", "createdAt", "updatedAt"]
+    },
+    "License": {
+      "title": "License",
+      "description": "Commercial serial number license for ΕΡΓΟΝ with single-device binding, expiration, and admin controls.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "maxLength": 40,
+          "pattern": "^ERGON-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["available", "active", "suspended"],
+          "maxLength": 20
+        },
+        "planName": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "durationDays": {
+          "type": "number"
+        },
+        "customerNote": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "assignedUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "assignedEmail": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "deviceId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "enforceDeviceLock": {
+          "type": "boolean"
+        },
+        "createdByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "activatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "code",
+        "status",
+        "planName",
+        "durationDays",
+        "customerNote",
+        "assignedUid",
+        "assignedEmail",
+        "deviceId",
+        "enforceDeviceLock",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRole" },
+      "description": "Admin accounts authorized to issue, suspend, extend, and unbind commercial licenses."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account profiles containing PII (email) and active serial binding."
+    },
+    "/licenses/{licenseCode}": {
+      "schema": { "$ref": "#/entities/License" },
+      "description": "Commercial serial number records keyed by the normalized serial code."
+    }
+  }
+}

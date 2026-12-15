@@ -1,0 +1,265 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny catch-all safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidSerialCode(code) {
+      return code is string &&
+        code.size() >= 10 &&
+        code.size() <= 40 &&
+        code.matches('^ERGON-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$');
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'KastanasAntonis@gmail.com' ||
+        request.auth.token.email == 'kastanasantonis@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidAdminRole(data) {
+      return data.keys().hasAll(['uid', 'email', 'grantedBy', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'grantedBy', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+        isValidId(data.grantedBy) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'uid',
+          'email',
+          'displayName',
+          'afm',
+          'phone',
+          'activeLicenseCode',
+          'role',
+          'lastDeviceId',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'email',
+          'displayName',
+          'afm',
+          'phone',
+          'activeLicenseCode',
+          'role',
+          'lastDeviceId',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+        data.displayName is string && data.displayName.size() <= 120 &&
+        data.afm is string && data.afm.size() <= 20 &&
+        data.phone is string && data.phone.size() <= 30 &&
+        data.activeLicenseCode is string &&
+        data.activeLicenseCode.size() <= 40 &&
+        (data.activeLicenseCode == '' || isValidSerialCode(data.activeLicenseCode)) &&
+        data.role is string && data.role.size() <= 16 && data.role in ['user', 'admin'] &&
+        data.lastDeviceId is string && data.lastDeviceId.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLicense(data) {
+      return data.keys().hasAll([
+          'code',
+          'status',
+          'planName',
+          'durationDays',
+          'customerNote',
+          'assignedUid',
+          'assignedEmail',
+          'deviceId',
+          'enforceDeviceLock',
+          'createdByUid',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'code',
+          'status',
+          'planName',
+          'durationDays',
+          'customerNote',
+          'assignedUid',
+          'assignedEmail',
+          'deviceId',
+          'enforceDeviceLock',
+          'createdByUid',
+          'createdAt',
+          'activatedAt',
+          'expiresAt',
+          'updatedAt'
+        ]) &&
+        isValidSerialCode(data.code) &&
+        data.status is string && data.status.size() <= 20 && data.status in ['available', 'active', 'suspended'] &&
+        data.planName is string && data.planName.size() >= 1 && data.planName.size() <= 60 &&
+        data.durationDays is int && data.durationDays >= 0 && data.durationDays <= 3650 &&
+        data.customerNote is string && data.customerNote.size() <= 200 &&
+        data.assignedUid is string && data.assignedUid.size() <= 128 &&
+        (data.assignedUid == '' || isValidId(data.assignedUid)) &&
+        data.assignedEmail is string && data.assignedEmail.size() <= 254 &&
+        data.deviceId is string && data.deviceId.size() <= 128 &&
+        data.enforceDeviceLock is bool &&
+        isValidId(data.createdByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        (!('activatedAt' in data) || data.activatedAt == null || data.activatedAt is timestamp) &&
+        (!('expiresAt' in data) || data.expiresAt == null || data.expiresAt is timestamp);
+    }
+
+    match /admins/{adminId} {
+      allow get: if isVerifiedUser() && isValidId(adminId) && (adminId == request.auth.uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(adminId) &&
+        isValidAdminRole(incoming()) &&
+        incoming().uid == adminId &&
+        incoming().grantedBy == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(adminId);
+    }
+
+    match /users/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && (userId == request.auth.uid || isAdmin());
+      allow list: if isAdmin() || (isVerifiedUser() && existing().uid == request.auth.uid);
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        userId == request.auth.uid &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().email == request.auth.token.email &&
+        incoming().afm == '' &&
+        incoming().phone == '' &&
+        incoming().activeLicenseCode == '' &&
+        (incoming().role == 'user' || (incoming().role == 'admin' && isAdmin())) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            userId == request.auth.uid &&
+            incoming().role == existing().role &&
+            incoming().afm == existing().afm &&
+            incoming().phone == existing().phone &&
+            (
+              (
+                incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'lastDeviceId', 'updatedAt']) &&
+                incoming().activeLicenseCode == existing().activeLicenseCode
+              ) ||
+              (
+                incoming().diff(existing()).affectedKeys().hasOnly(['activeLicenseCode', 'lastDeviceId', 'displayName', 'updatedAt']) &&
+                isValidSerialCode(incoming().activeLicenseCode) &&
+                getAfter(/databases/$(database)/documents/licenses/$(incoming().activeLicenseCode)).data.assignedUid == request.auth.uid &&
+                getAfter(/databases/$(database)/documents/licenses/$(incoming().activeLicenseCode)).data.status == 'active'
+              )
+            )
+          )
+        );
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    match /licenses/{licenseCode} {
+      allow get: if isVerifiedUser() &&
+        isValidSerialCode(licenseCode) &&
+        (
+          isAdmin() ||
+          existing().assignedUid == request.auth.uid ||
+          (existing().status == 'available' && existing().assignedUid == '')
+        );
+      allow list: if isAdmin() || (isVerifiedUser() && existing().assignedUid == request.auth.uid);
+      allow create: if isAdmin() &&
+        isValidSerialCode(licenseCode) &&
+        isValidLicense(incoming()) &&
+        incoming().code == licenseCode &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().status == 'available' &&
+        incoming().deviceId == '' &&
+        (
+          incoming().assignedUid == '' ||
+          exists(/databases/$(database)/documents/users/$(incoming().assignedUid))
+        ) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidSerialCode(licenseCode) &&
+        isValidLicense(incoming()) &&
+        incoming().code == existing().code &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            existing().status == 'available' &&
+            (existing().assignedUid == '' || existing().assignedUid == request.auth.uid) &&
+            incoming().status == 'active' &&
+            incoming().assignedUid == request.auth.uid &&
+            incoming().assignedEmail == request.auth.token.email &&
+            incoming().activatedAt == request.time &&
+            incoming().deviceId.size() >= 6 &&
+            (
+              (existing().durationDays == 0 && (!('expiresAt' in incoming()) || incoming().expiresAt == null)) ||
+              (existing().durationDays > 0 && incoming().expiresAt is timestamp && incoming().expiresAt > request.time && incoming().expiresAt <= request.time + duration.value(existing().durationDays + 1, 'd'))
+            ) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status',
+              'assignedUid',
+              'assignedEmail',
+              'deviceId',
+              'activatedAt',
+              'expiresAt',
+              'updatedAt'
+            ])
+          ) ||
+          (
+            existing().status == 'active' &&
+            existing().assignedUid == request.auth.uid &&
+            existing().deviceId == '' &&
+            incoming().deviceId.size() >= 6 &&
+            incoming().status == existing().status &&
+            incoming().assignedUid == existing().assignedUid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['deviceId', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin() && isValidSerialCode(licenseCode);
+    }
+  }
+}
