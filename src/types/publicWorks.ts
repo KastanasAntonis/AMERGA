@@ -70,6 +70,7 @@ export interface MeasurementRow {
   length: number | null;
   width: number | null;
   height: number | null;
+  sourceTag?: string;
 }
 
 export interface LibraryArticle {
@@ -159,6 +160,7 @@ export interface TenderAnalysisResult {
 export type ActiveTab =
   | "overview"
   | "libraries"
+  | "cad"
   | "takeoffs"
   | "billing"
   | "documents"
@@ -166,6 +168,22 @@ export type ActiveTab =
   | "schedule"
   | "settings"
   | "admin";
+
+export type CadUnit = "m" | "cm" | "mm";
+
+export type CadMeasureMode = "length" | "area" | "volume" | "count";
+
+export interface CadLayerMapping {
+  layerName: string;
+  enabled: boolean;
+  boqItemId?: string;
+  articleCode?: string;
+  mode: CadMeasureMode;
+  widthOrFactor: number;
+  heightOrDepth: number;
+  blockFilter?: string;
+  segmentPrefix?: string;
+}
 
 export type LicenseStatus = "available" | "active" | "suspended";
 

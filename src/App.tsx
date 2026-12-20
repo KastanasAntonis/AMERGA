@@ -16,6 +16,7 @@ import {
   Menu,
   X,
   RefreshCw,
+  Compass,
 } from "lucide-react";
 import type {
   ActiveTab,
@@ -30,6 +31,7 @@ import { DEFAULT_ORGANIZATION, SEED_PROJECTS } from "./data/seedProjects";
 import { BUILT_IN_SEED_IDS, SEED_LIBRARY_ARTICLES } from "./data/seedLibrary";
 import { ProjectsOverview } from "./components/ProjectsOverview";
 import { PriceLibraries } from "./components/PriceLibraries";
+import { CadTakeoffPanel } from "./components/CadTakeoffPanel";
 import { TakeoffsAndBudgets } from "./components/TakeoffsAndBudgets";
 import { NewProjectModal } from "./components/NewProjectModal";
 import { BillingAndBoq } from "./components/BillingAndBoq";
@@ -61,6 +63,7 @@ type NavItem = { id: ActiveTab; label: string; icon: React.ComponentType<{ class
 
 const STUDY_NAV_ITEMS: NavItem[] = [
   { id: "libraries", label: "Βιβλιοθήκες Άρθρων", icon: BookOpen },
+  { id: "cad", label: "Σχεδιαστήριο & Layers", icon: Compass },
   { id: "takeoffs", label: "Προμετρήσεις & Προϋπ.", icon: Ruler },
   { id: "documents", label: "Τεύχη & Εξαγωγή", icon: FileText },
 ];
@@ -615,6 +618,15 @@ export default function App() {
               activeProject={activeProject}
               onUpdateArticles={setLibraryArticles}
               onAddArticlesToProject={handleAddArticlesToProject}
+              onNavigateToTakeoffs={() => setActiveTab("takeoffs")}
+            />
+          )}
+
+          {activeTab === "cad" && activeProject && (
+            <CadTakeoffPanel
+              project={activeProject}
+              libraryArticles={libraryArticles}
+              onUpdateProject={handleUpdateProject}
               onNavigateToTakeoffs={() => setActiveTab("takeoffs")}
             />
           )}
