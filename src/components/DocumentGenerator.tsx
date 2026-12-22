@@ -120,6 +120,7 @@ export const DocumentGenerator: React.FC<DocumentGeneratorProps> = ({
   const [isGenerating, setIsGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [savedNotice, setSavedNotice] = useState<string | null>(null);
 
   const financials = useMemo(() => calculateProjectFinancials(project), [project]);
   const categoryGroups = useMemo(() => groupBoqItemsByCategory(project), [project]);
@@ -179,6 +180,8 @@ export const DocumentGenerator: React.FC<DocumentGeneratorProps> = ({
       ...project,
       savedDocuments: [record, ...project.savedDocuments],
     });
+    setSavedNotice("Αποθηκεύτηκε στα Τεύχη του έργου — συγχρονίζεται αυτόματα στον φάκελο έργου.");
+    window.setTimeout(() => setSavedNotice(null), 4000);
   };
 
   const handleDeleteSaved = (id: string) => {
@@ -951,6 +954,11 @@ export const DocumentGenerator: React.FC<DocumentGeneratorProps> = ({
                     <Save className="h-3.5 w-3.5" />
                     <span>Αποθήκευση</span>
                   </button>
+                  {savedNotice && (
+                    <span className="text-[11px] font-semibold text-emerald-700">
+                      {savedNotice}
+                    </span>
+                  )}
                   <button
                     type="button"
                     onClick={handleCopy}

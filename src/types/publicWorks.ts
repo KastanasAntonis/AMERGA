@@ -96,6 +96,18 @@ export interface LibraryArticle {
   priceAnalysis?: PriceAnalysisComponent[];
 }
 
+export interface ArticleScheduleConfig {
+  unit: "days" | "weeks" | "months";
+  totalCols: number;
+  startMonthIndex: number; // 0 = Ιανουάριος ... 11 = Δεκέμβριος
+  startDay: number;
+  prepCells: number[]; // Top peach bar (Προετοιμασία / Μελέτη)
+  prepSecondaryCells: number[]; // Second amber bar (Αδειοδοτήσεις / Οργάνωση)
+  articleCells: Record<string, number[]>; // boqItemId -> active column indices
+  correctionCells: number[]; // Red row (Διορθώσεις / Επιμετρήσεις)
+  paymentCells: number[]; // Green row (Πληρωμές / Λογαριασμοί)
+}
+
 export interface PublicWorkProject {
   id: string;
   title: string;
@@ -131,6 +143,7 @@ export interface PublicWorkProject {
   measurements?: MeasurementRow[];
   milestones: ProjectMilestone[];
   savedDocuments: GeneratedDocRecord[];
+  articleSchedule?: ArticleScheduleConfig;
 }
 
 export interface OrganizationSettings {

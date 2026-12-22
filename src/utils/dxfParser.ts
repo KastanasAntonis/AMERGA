@@ -207,6 +207,7 @@ export interface NodeNumberingOptions {
   scopeLayer?: string; // "ALL" or specific layer name
   layerPrefixes?: Record<string, string>;
   customLabels?: Record<string, string>;
+  deletedNodeKeys?: string[];
   toleranceRaw?: number;
 }
 
@@ -1506,6 +1507,16 @@ export function extractPolylineNodes(
     buckets.sort((a, b) => a.firstOrder - b.firstOrder);
   }
 
+  // Exclude deleted nodes BEFORE numbering so surviving nodes automatically renumber (N1, N2, N3...) with no gaps!
+  const deletedSet = new Set(options.deletedNodeKeys || []);
+  const getCoordKey = (b: RawNodeBucket): string => {
+    const qz = b.z !== undefined && Math.abs(b.z) > 1e-4 ? `_z${Math.round(b.z * 100)}` : "";
+    return `${Math.round(b.x * 100)}_${Math.round(b.y * 100)}${qz}`;
+  };
+  const activeBuckets = deletedSet.size > 0
+    ? buckets.filter((b) => !deletedSet.has(getCoordKey(b)))
+    : buckets;
+
   const basePrefix = options.prefix.trim() || "N";
   const startNum = Number.isFinite(options.startNumber) ? Math.floor(options.startNumber) : 1;
   const step = Number.isFinite(options.step) && (options.step || 0) > 0 ? Math.floor(options.step!) : 1;
@@ -1513,7 +1524,7 @@ export function extractPolylineNodes(
   // Separate counters per custom prefix when layerPrefixes overrides are used
   const counters = new Map<string, number>();
 
-  return buckets.map((b, idx) => {
+  return activeBuckets.map((b, idx) => {
     const primaryLayer = Array.from(b.layers)[0] || "";
     const layerPrefix = options.layerPrefixes?.[primaryLayer]?.trim();
     const activePrefix = layerPrefix || basePrefix;
@@ -1521,8 +1532,7 @@ export function extractPolylineNodes(
     counters.set(activePrefix, currentNum + step);
 
     const defaultLabel = `${activePrefix}${currentNum}`;
-    const qz = b.z !== undefined && Math.abs(b.z) > 1e-4 ? `_z${Math.round(b.z * 100)}` : "";
-    const coordKey = `${Math.round(b.x * 100)}_${Math.round(b.y * 100)}${qz}`;
+    const coordKey = getCoordKey(b);
     const customLabel = options.customLabels?.[coordKey]?.trim() || options.customLabels?.[b.id]?.trim();
 
     return {
@@ -1701,13 +1711,16 @@ export function extractLayerSegments(
         });
         areaSeq++;
       } else if (options.splitPolylineAtNodes && ent.vertices.length >= 2) {
-        // Split at EVERY vertex when auto-vertex mode (or splitAllVertices) is active,
-        // otherwise split only at vertices near DXF text labels.
-        const forceAllVertices = Boolean(options.splitAllVertices || useAutoNodes);
+        // Split at interior vertices ONLY where an active node still exists (so deleting a node automatically joins the adjacent segments!)
         const splits: number[] = [0];
         for (let vi = 1; vi < ent.vertices.length - 1; vi++) {
           const vp = { x: ent.vertices[vi].x, y: ent.vertices[vi].y };
-          if (forceAllVertices || findNearestLabel(vp, activeLabels, maxDistRaw)) {
+          const vz = ent.vertices[vi].z ?? ent.elevation;
+          if (useAutoNodes) {
+            if (findNearestNode(vp, autoNodes, autoNodeTolRaw, vz)) {
+              splits.push(vi);
+            }
+          } else if (options.splitAllVertices || findNearestLabel(vp, activeLabels, maxDistRaw)) {
             splits.push(vi);
           }
         }

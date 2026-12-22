@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { onAuthStateChanged, signOut, type User } from "firebase/auth";
 import {
   LayoutDashboard,
@@ -17,6 +17,9 @@ import {
   X,
   RefreshCw,
   Compass,
+  FolderOpen,
+  FolderCheck,
+  Download,
 } from "lucide-react";
 import type {
   ActiveTab,
@@ -54,6 +57,16 @@ import {
   type LicenseAccessResult,
 } from "./utils/licensing";
 import { getOrderedProjectCategories, orderBoqItemsByCategories } from "./utils/calculations";
+import {
+  clearStoredWorkspaceDirectory,
+  deleteCadWorkspaceFromDb,
+  downloadProjectBundleFallback,
+  getStoredWorkspaceDirectory,
+  pickAndSaveWorkspaceDirectory,
+  saveProjectToWorkspaceFolder,
+  supportsDirectoryPicker,
+  type SavedCadWorkspace,
+} from "./utils/projectFolderStorage";
 
 const STORAGE_PROJECTS_KEY = "ergon_public_works_projects_v1";
 const STORAGE_ORG_KEY = "ergon_public_works_org_v1";
@@ -63,15 +76,15 @@ type NavItem = { id: ActiveTab; label: string; icon: React.ComponentType<{ class
 
 const STUDY_NAV_ITEMS: NavItem[] = [
   { id: "libraries", label: "Βιβλιοθήκες Άρθρων", icon: BookOpen },
-  { id: "cad", label: "Σχεδιαστήριο & Layers", icon: Compass },
+  { id: "cad", label: "Σχεδιαστήριο", icon: Compass },
   { id: "takeoffs", label: "Προμετρήσεις & Προϋπ.", icon: Ruler },
+  { id: "schedule", label: "Χρονοδιάγραμμα", icon: CalendarClock },
   { id: "documents", label: "Τεύχη & Εξαγωγή", icon: FileText },
 ];
 
 const MONITORING_NAV_ITEMS: NavItem[] = [
   { id: "overview", label: "Επισκόπηση & Φάση", icon: LayoutDashboard },
   { id: "billing", label: "Λογαριασμοί & ΠΠΑ", icon: FileSpreadsheet },
-  { id: "schedule", label: "Χρονοδιάγραμμα", icon: CalendarClock },
   { id: "tender", label: "Έλεγχος Διακήρυξης", icon: ShieldCheck },
 ];
 
@@ -156,6 +169,9 @@ export default function App() {
   const [isNewModalOpen, setIsNewModalOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
+  const [workspaceFolderName, setWorkspaceFolderName] = useState<string | null>(null);
+  const [folderStatusMsg, setFolderStatusMsg] = useState<string | null>(null);
+  const [folderNeedsPerm, setFolderNeedsPerm] = useState<boolean>(false);
   const pwa = usePWAInstall();
   const isOnline = useOnlineStatus();
 
@@ -257,18 +273,132 @@ export default function App() {
     }
   };
 
+  // Load remembered working folder handle name from IndexedDB on startup
+  useEffect(() => {
+    void (async () => {
+      const stored = await getStoredWorkspaceDirectory();
+      if (stored) {
+        setWorkspaceFolderName(stored.name);
+      }
+    })();
+  }, []);
+
+  const showTempFolderMsg = (msg: string) => {
+    setFolderStatusMsg(msg);
+    window.setTimeout(() => {
+      setFolderStatusMsg((prev) => (prev === msg ? null : prev));
+    }, 5500);
+  };
+
+  const handleSelectWorkspaceFolder = async () => {
+    if (!supportsDirectoryPicker()) {
+      if (activeProject) {
+        await downloadProjectBundleFallback(activeProject);
+        showTempFolderMsg(
+          "Στην προεπισκόπηση δεν επιτρέπεται επιλογή τοπικού φακέλου από τον browser — κατέβηκε αντίγραφο του έργου (.amerga.json). Στο amerga.gr λειτουργεί κανονικά!"
+        );
+      } else {
+        showTempFolderMsg(
+          "Η επιλογή τοπικού φακέλου λειτουργεί απευθείας στο amerga.gr (όχι μέσα στο παράθυρο προεπισκόπησης)."
+        );
+      }
+      return;
+    }
+    try {
+      const picked = await pickAndSaveWorkspaceDirectory();
+      setWorkspaceFolderName(picked.name);
+      setFolderNeedsPerm(false);
+      if (activeProject) {
+        const res = await saveProjectToWorkspaceFolder(activeProject, undefined, {
+          requestPermission: true,
+          overrideHandle: picked.handle,
+        });
+        if (res.saved) {
+          showTempFolderMsg(`Ορίστηκε ο φάκελος «${picked.name}» και δημιουργήθηκε φάκελος έργου.`);
+        } else if (res.error) {
+          showTempFolderMsg(`Σφάλμα εγγραφής φακέλου: ${res.error}`);
+        }
+      } else {
+        showTempFolderMsg(`Ορίστηκε ο φάκελος εργασίας «${picked.name}».`);
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return;
+      if (activeProject && err instanceof DOMException && err.name === "SecurityError") {
+        await downloadProjectBundleFallback(activeProject);
+        showTempFolderMsg(
+          "Στην προεπισκόπηση δεν επιτρέπεται επιλογή τοπικού φακέλου — κατέβηκε αντίγραφο του έργου (.amerga.json). Στο amerga.gr λειτουργεί κανονικά!"
+        );
+        return;
+      }
+      showTempFolderMsg(
+        err instanceof Error
+          ? err.message
+          : "Δεν επιτράπηκε η πρόσβαση σε τοπικό φάκελο."
+      );
+    }
+  };
+
+  const handleClearWorkspaceFolder = async () => {
+    await clearStoredWorkspaceDirectory();
+    setWorkspaceFolderName(null);
+    setFolderNeedsPerm(false);
+    showTempFolderMsg("Αποσυνδέθηκε ο τοπικός φάκελος εργασίας.");
+  };
+
+  const syncProjectToFolder = async (
+    proj: PublicWorkProject,
+    cadState?: SavedCadWorkspace,
+    options?: { requestPermission?: boolean; announce?: boolean }
+  ) => {
+    const res = await saveProjectToWorkspaceFolder(proj, cadState, {
+      requestPermission: options?.requestPermission,
+    });
+    if (res.saved) {
+      setFolderNeedsPerm(false);
+      if (options?.announce) {
+        showTempFolderMsg(`Αποθηκεύτηκε στον φάκελο ${res.folderName}`);
+      }
+    } else if (res.needsPermission) {
+      setFolderNeedsPerm(true);
+    }
+  };
+
+  const folderSyncTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (folderSyncTimerRef.current) {
+        window.clearTimeout(folderSyncTimerRef.current);
+      }
+    };
+  }, []);
+
   const handleUpdateProject = (updated: PublicWorkProject) => {
     setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+    if (workspaceFolderName) {
+      if (folderSyncTimerRef.current) {
+        window.clearTimeout(folderSyncTimerRef.current);
+      }
+      folderSyncTimerRef.current = window.setTimeout(() => {
+        void syncProjectToFolder(updated);
+      }, 450);
+    }
   };
 
   const handleCreateProject = (newProject: PublicWorkProject) => {
     setProjects((prev) => [newProject, ...prev]);
     setActiveProjectId(newProject.id);
+    if (workspaceFolderName) {
+      void syncProjectToFolder(newProject, undefined, { requestPermission: true, announce: true });
+    } else {
+      showTempFolderMsg("Δημιουργήθηκε το έργο! Πατήστε «Φάκελος Έργων» επάνω για αυτόματη αποθήκευση στον υπολογιστή.");
+    }
     // If created in Study phase, open Libraries so user immediately builds budget with their libraries
     setActiveTab(newProject.phase === "Μελέτη & Τεύχη" ? "libraries" : "billing");
   };
 
   const handleDeleteProject = (id: string) => {
+    void deleteCadWorkspaceFromDb(id);
     setProjects((prev) => {
       const next = prev.filter((p) => p.id !== id);
       if (activeProjectId === id && next[0]) {
@@ -589,15 +719,90 @@ export default function App() {
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setIsNewModalOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-800 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-900 whitespace-nowrap shrink-0"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>Νέο Έργο</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void handleSelectWorkspaceFolder()}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                workspaceFolderName
+                  ? folderNeedsPerm
+                    ? "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100"
+                    : "border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100"
+                  : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+              }`}
+              title={
+                workspaceFolderName
+                  ? `Φάκελος εργασίας: ${workspaceFolderName}. Κάθε νέο έργο και DXF αποθηκεύεται αυτόματα σε δικό του υποφάκελο.`
+                  : "Επιλέξτε φάκελο στον υπολογιστή σας ώστε κάθε νέο έργο να φτιάχνει αυτόματα τον δικό του φάκελο"
+              }
+            >
+              {workspaceFolderName ? (
+                <FolderCheck className="h-3.5 w-3.5" />
+              ) : (
+                <FolderOpen className="h-3.5 w-3.5 text-slate-500" />
+              )}
+              <span className="hidden md:inline max-w-[140px] truncate">
+                {workspaceFolderName ? workspaceFolderName : "Φάκελος Έργων"}
+              </span>
+            </button>
+            {activeProject && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (workspaceFolderName) {
+                    void syncProjectToFolder(activeProject, undefined, {
+                      requestPermission: true,
+                      announce: true,
+                    });
+                  } else {
+                    void downloadProjectBundleFallback(activeProject).then(() =>
+                      showTempFolderMsg("Κατέβηκε πλήρες αντίγραφο του έργου (.amerga.json).")
+                    );
+                  }
+                }}
+                className="hidden sm:inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white p-2 text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                title={
+                  workspaceFolderName
+                    ? "Άμεση αποθήκευση ενεργού έργου & DXF στον φάκελο"
+                    : "Λήψη αντιγράφου έργου & σχεδίου DXF"
+                }
+              >
+                <Download className="h-3.5 w-3.5" />
+              </button>
+            )}
+            {workspaceFolderName && (
+              <button
+                type="button"
+                onClick={() => void handleClearWorkspaceFolder()}
+                className="hidden lg:inline-flex rounded-lg border border-slate-200 bg-white p-2 text-slate-400 hover:text-red-600"
+                title="Αποσύνδεση τοπικού φακέλου"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setIsNewModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-800 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-900 whitespace-nowrap shrink-0"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Νέο Έργο</span>
+            </button>
+          </div>
         </header>
+
+        {folderStatusMsg && (
+          <div className="flex items-center justify-between gap-2 border-b border-emerald-200 bg-emerald-50 px-4 py-1.5 text-xs font-semibold text-emerald-900 no-print">
+            <span>{folderStatusMsg}</span>
+            <button
+              type="button"
+              onClick={() => setFolderStatusMsg(null)}
+              className="text-emerald-700 hover:text-emerald-950"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
 
         {/* Viewport */}
         <main
@@ -634,6 +839,11 @@ export default function App() {
               libraryArticles={libraryArticles}
               onUpdateProject={handleUpdateProject}
               onNavigateToTakeoffs={() => setActiveTab("takeoffs")}
+              onCadWorkspaceSaved={(cadState) => {
+                if (workspaceFolderName) {
+                  void syncProjectToFolder(activeProject, cadState);
+                }
+              }}
             />
           )}
 
