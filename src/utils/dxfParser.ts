@@ -8,6 +8,7 @@ export interface Pt2D {
 export interface PolyVertex {
   x: number;
   y: number;
+  z?: number;
   bulge?: number;
 }
 
@@ -24,8 +25,11 @@ export type DxfEntity =
       kind: "LINE";
       layer: string;
       color?: string;
+      colorByBlock?: boolean;
       start: Pt2D;
       end: Pt2D;
+      z1?: number;
+      z2?: number;
       length: number;
     }
   | {
@@ -33,9 +37,12 @@ export type DxfEntity =
       kind: "LWPOLYLINE" | "POLYLINE";
       layer: string;
       color?: string;
+      colorByBlock?: boolean;
       vertices: PolyVertex[];
       points: Pt2D[];
       closed: boolean;
+      is3D?: boolean;
+      elevation?: number;
       length: number;
       area: number;
       centroid: Pt2D;
@@ -45,6 +52,7 @@ export type DxfEntity =
       kind: "CIRCLE";
       layer: string;
       color?: string;
+      colorByBlock?: boolean;
       center: Pt2D;
       radius: number;
       points: Pt2D[];
@@ -56,6 +64,7 @@ export type DxfEntity =
       kind: "ARC";
       layer: string;
       color?: string;
+      colorByBlock?: boolean;
       center: Pt2D;
       radius: number;
       startAngleDeg: number;
@@ -68,6 +77,7 @@ export type DxfEntity =
       kind: "ELLIPSE";
       layer: string;
       color?: string;
+      colorByBlock?: boolean;
       center: Pt2D;
       points: Pt2D[];
       closed: boolean;
@@ -80,6 +90,7 @@ export type DxfEntity =
       kind: "SPLINE";
       layer: string;
       color?: string;
+      colorByBlock?: boolean;
       points: Pt2D[];
       closed: boolean;
       length: number;
@@ -91,6 +102,7 @@ export type DxfEntity =
       kind: "HATCH";
       layer: string;
       color?: string;
+      colorByBlock?: boolean;
       loops: Pt2D[][];
       area: number;
       centroid: Pt2D;
@@ -100,6 +112,7 @@ export type DxfEntity =
       kind: "INSERT";
       layer: string;
       color?: string;
+      colorByBlock?: boolean;
       blockName: string;
       position: Pt2D;
       scaleX: number;
@@ -112,6 +125,7 @@ export type DxfEntity =
       kind: "POINT";
       layer: string;
       color?: string;
+      colorByBlock?: boolean;
       position: Pt2D;
     }
   | {
@@ -119,6 +133,7 @@ export type DxfEntity =
       kind: "TEXT";
       layer: string;
       color?: string;
+      colorByBlock?: boolean;
       text: string;
       position: Pt2D;
       height: number;
@@ -167,6 +182,34 @@ export interface ParsedDxf {
   bounds: DxfBounds;
 }
 
+export interface CadNodePoint {
+  id: string;
+  x: number;
+  y: number;
+  z?: number;
+  label: string;
+  defaultLabel: string;
+  layers: string[];
+  order: number;
+  is3D?: boolean;
+  vertexCount: number;
+}
+
+export type NodeNamingMode = "auto-vertices" | "dxf-text";
+export type NodeOrderMode = "file" | "x" | "y";
+
+export interface NodeNumberingOptions {
+  prefix: string;
+  startNumber: number;
+  step?: number;
+  orderMode: NodeOrderMode;
+  includeClosedPolylines: boolean;
+  scopeLayer?: string; // "ALL" or specific layer name
+  layerPrefixes?: Record<string, string>;
+  customLabels?: Record<string, string>;
+  toleranceRaw?: number;
+}
+
 export interface CadSegment {
   id: string;
   entityId: string;
@@ -177,12 +220,24 @@ export interface CadSegment {
   blockName?: string;
   startNode?: string;
   endNode?: string;
+  startNodeId?: string;
+  endNodeId?: string;
+  entityColor?: string;
+  is3D?: boolean;
   rawLengthM: number;
   rawAreaM2: number;
   count: number;
   points: Pt2D[];
   isClosed: boolean;
   anchor: Pt2D;
+  mergedFromIds?: string[];
+  mergedPaths?: Pt2D[][];
+}
+
+export interface CadMergedGroup {
+  id: string;
+  segmentIds: string[];
+  customLabel?: string;
 }
 
 export interface CadUserShape {
@@ -249,6 +304,17 @@ export function aciToHex(aci: number): string {
   if (ACI_COLORS[rounded]) return ACI_COLORS[rounded];
   const hue = (idx * 37) % 360;
   return `hsl(${hue}, 78%, 62%)`;
+}
+
+export function trueColorToHex(rgbInt: number): string | undefined {
+  if (!Number.isFinite(rgbInt) || rgbInt < 0) return undefined;
+  const clamped = Math.floor(rgbInt) & 0xffffff;
+  return `#${clamped.toString(16).padStart(6, "0")}`;
+}
+
+export function distance3D(a: PolyVertex, b: PolyVertex): number {
+  const dz = (b.z ?? 0) - (a.z ?? 0);
+  return Math.hypot(b.x - a.x, b.y - a.y, dz);
 }
 
 export function decodeDxfBuffer(buffer: ArrayBuffer): string {
@@ -417,16 +483,23 @@ function buildVerticesMetrics(vertices: PolyVertex[], closed: boolean): {
   for (let i = 0; i < count; i++) {
     const v1 = vertices[i];
     const v2 = vertices[(i + 1) % vertices.length];
-    const seg = tessellateBulgeSegment(
-      { x: v1.x, y: v1.y },
-      { x: v2.x, y: v2.y },
-      v1.bulge || 0
-    );
-    for (const p of seg.points) {
-      points.push(p);
+    const bulge = v1.bulge || 0;
+    const hasZDiff = Math.abs((v2.z ?? 0) - (v1.z ?? 0)) > 1e-6;
+    if (Math.abs(bulge) < 1e-6 && hasZDiff) {
+      points.push({ x: v2.x, y: v2.y });
+      length += distance3D(v1, v2);
+    } else {
+      const seg = tessellateBulgeSegment(
+        { x: v1.x, y: v1.y },
+        { x: v2.x, y: v2.y },
+        bulge
+      );
+      for (const p of seg.points) {
+        points.push(p);
+      }
+      length += seg.length;
+      bulgeAreaSum += seg.chordArea;
     }
-    length += seg.length;
-    bulgeAreaSum += seg.chordArea;
   }
   if (closed && points.length > 1) {
     points.pop(); // avoid duplicate closing point
@@ -483,7 +556,9 @@ function parseSingleEntity(
   id: string
 ): { entity: DxfEntity | null; hasAttribs: boolean; isPaperSpace: boolean } {
   let layer = "0";
-  let color: string | undefined;
+  let aciColor: string | undefined;
+  let trueColor: string | undefined;
+  let colorByBlock = false;
   let isPaperSpace = false;
   let hasAttribs = false;
 
@@ -491,24 +566,33 @@ function parseSingleEntity(
     if (p.code === 8) layer = p.value || "0";
     if (p.code === 62) {
       const c = parseInt(p.value, 10);
-      if (Number.isFinite(c) && c > 0 && c < 256) color = aciToHex(c);
+      if (c === 0) colorByBlock = true;
+      else if (Number.isFinite(c) && c > 0 && c < 256) aciColor = aciToHex(c);
+    }
+    if (p.code === 420) {
+      const tc = trueColorToHex(parseInt(p.value, 10));
+      if (tc) trueColor = tc;
     }
     if (p.code === 67 && parseInt(p.value, 10) === 1) isPaperSpace = true;
     if (p.code === 66 && parseInt(p.value, 10) === 1) hasAttribs = true;
   }
+  const color = trueColor || aciColor;
 
   if (type === "LINE") {
-    let x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+    let x1 = 0, y1 = 0, z1 = 0, x2 = 0, y2 = 0, z2 = 0;
     for (const p of pairs) {
       if (p.code === 10) x1 = parseNum(p.value);
       else if (p.code === 20) y1 = parseNum(p.value);
+      else if (p.code === 30) z1 = parseNum(p.value);
       else if (p.code === 11) x2 = parseNum(p.value);
       else if (p.code === 21) y2 = parseNum(p.value);
+      else if (p.code === 31) z2 = parseNum(p.value);
     }
     const start = { x: x1, y: y1 };
     const end = { x: x2, y: y2 };
+    const len = Math.abs(z2 - z1) > 1e-6 ? Math.hypot(x2 - x1, y2 - y1, z2 - z1) : distance2D(start, end);
     return {
-      entity: { id, kind: "LINE", layer, color, start, end, length: distance2D(start, end) },
+      entity: { id, kind: "LINE", layer, color, colorByBlock, start, end, z1, z2, length: len },
       hasAttribs: false,
       isPaperSpace,
     };
@@ -516,13 +600,15 @@ function parseSingleEntity(
 
   if (type === "LWPOLYLINE") {
     let flags = 0;
+    let elevation = 0;
     const vertices: PolyVertex[] = [];
     let current: PolyVertex | null = null;
     for (const p of pairs) {
       if (p.code === 70) flags = parseInt(p.value, 10) || 0;
+      else if (p.code === 38) elevation = parseNum(p.value);
       else if (p.code === 10) {
         if (current) vertices.push(current);
-        current = { x: parseNum(p.value), y: 0, bulge: 0 };
+        current = { x: parseNum(p.value), y: 0, z: undefined, bulge: 0 };
       } else if (p.code === 20 && current) {
         current.y = parseNum(p.value);
       } else if (p.code === 42 && current) {
@@ -530,6 +616,9 @@ function parseSingleEntity(
       }
     }
     if (current) vertices.push(current);
+    if (Math.abs(elevation) > 1e-6) {
+      for (const v of vertices) v.z = elevation;
+    }
     const closed = (flags & 1) === 1;
     const metrics = buildVerticesMetrics(vertices, closed);
     return {
@@ -540,9 +629,12 @@ function parseSingleEntity(
               kind: "LWPOLYLINE",
               layer,
               color,
+              colorByBlock,
               vertices,
               points: metrics.points,
               closed,
+              is3D: false,
+              elevation: Math.abs(elevation) > 1e-6 ? elevation : undefined,
               length: metrics.length,
               area: metrics.area,
               centroid: metrics.centroid,
@@ -939,18 +1031,28 @@ function parseEntityStream(
 
     if (type === "POLYLINE") {
       let layer = "0";
-      let color: string | undefined;
+      let aciColor: string | undefined;
+      let trueColor: string | undefined;
+      let colorByBlock = false;
       let flags = 0;
+      let elevation = 0;
       let isPaperSpace = false;
       for (const p of entityPairs) {
         if (p.code === 8) layer = p.value || "0";
         else if (p.code === 70) flags = parseInt(p.value, 10) || 0;
+        else if (p.code === 30) elevation = parseNum(p.value);
         else if (p.code === 67 && parseInt(p.value, 10) === 1) isPaperSpace = true;
         else if (p.code === 62) {
           const c = parseInt(p.value, 10);
-          if (Number.isFinite(c) && c > 0 && c < 256) color = aciToHex(c);
+          if (c === 0) colorByBlock = true;
+          else if (Number.isFinite(c) && c > 0 && c < 256) aciColor = aciToHex(c);
+        } else if (p.code === 420) {
+          const tc = trueColorToHex(parseInt(p.value, 10));
+          if (tc) trueColor = tc;
         }
       }
+      const color = trueColor || aciColor;
+      const is3D = (flags & 8) === 8;
       const skipPoly = (flags & 16) === 16 || (flags & 64) === 64;
       const verts: PolyVertex[] = [];
       while (i < pairs.length) {
@@ -964,13 +1066,20 @@ function parseEntityStream(
           }
           if (sub === "SEQEND") break;
           if (sub === "VERTEX") {
-            let vx = 0, vy = 0, bulge = 0;
+            let vx = 0, vy = 0, vz = elevation, bulge = 0, vFlags = 0;
+            let hasZ = false;
             for (const sp of subPairs) {
               if (sp.code === 10) vx = parseNum(sp.value);
               else if (sp.code === 20) vy = parseNum(sp.value);
-              else if (sp.code === 42) bulge = parseNum(sp.value);
+              else if (sp.code === 30) {
+                vz = parseNum(sp.value);
+                hasZ = true;
+              } else if (sp.code === 42) bulge = parseNum(sp.value);
+              else if (sp.code === 70) vFlags = parseInt(sp.value, 10) || 0;
             }
-            verts.push({ x: vx, y: vy, bulge });
+            // Skip spline frame control vertices (bit 16) so real polyline vertices stay clean
+            if ((vFlags & 16) === 16) continue;
+            verts.push({ x: vx, y: vy, z: is3D || hasZ ? vz : undefined, bulge });
           }
         } else {
           i++;
@@ -979,14 +1088,18 @@ function parseEntityStream(
       if (!skipPoly && !isPaperSpace && verts.length >= 2) {
         const closed = (flags & 1) === 1;
         const m = buildVerticesMetrics(verts, closed);
+        const hasAnyZ = is3D || verts.some((v) => v.z !== undefined && Math.abs(v.z) > 1e-6);
         entities.push({
           id: `${idPrefix}-${seq++}`,
           kind: "POLYLINE",
           layer,
           color,
+          colorByBlock,
           vertices: verts,
           points: m.points,
           closed,
+          is3D: hasAnyZ,
+          elevation: Math.abs(elevation) > 1e-6 ? elevation : undefined,
           length: m.length,
           area: m.area,
           centroid: m.centroid,
@@ -1088,7 +1201,8 @@ export function parseDxfText(content: string, fileName: string): ParsedDxf {
           if (sectionPairs[k].code === 0 && sectionPairs[k].value.toUpperCase() === "LAYER") {
             k++;
             let name = "";
-            let color = "#cbd5e1";
+            let aciColor = "#cbd5e1";
+            let trueColor: string | undefined;
             let isOff = false;
             while (k < sectionPairs.length && sectionPairs[k].code !== 0) {
               const p = sectionPairs[k];
@@ -1097,12 +1211,15 @@ export function parseDxfText(content: string, fileName: string): ParsedDxf {
                 const c = parseInt(p.value, 10);
                 if (Number.isFinite(c)) {
                   if (c < 0) isOff = true;
-                  color = aciToHex(c);
+                  aciColor = aciToHex(c);
                 }
+              } else if (p.code === 420) {
+                const tc = trueColorToHex(parseInt(p.value, 10));
+                if (tc) trueColor = tc;
               }
               k++;
             }
-            if (name) layerColors[name] = { color, isOff };
+            if (name) layerColors[name] = { color: trueColor || aciColor, isOff };
             continue;
           }
           k++;
@@ -1292,6 +1409,137 @@ function findNearestLabel(
   return best;
 }
 
+function findNearestNode(
+  pt: Pt2D,
+  nodes: CadNodePoint[],
+  maxDistRaw: number,
+  z?: number
+): CadNodePoint | null {
+  let best: CadNodePoint | null = null;
+  let bestDist = maxDistRaw;
+  for (const n of nodes) {
+    const dz = z !== undefined && n.z !== undefined ? n.z - z : 0;
+    const d = Math.hypot(n.x - pt.x, n.y - pt.y, dz);
+    if (d <= bestDist) {
+      bestDist = d;
+      best = n;
+    }
+  }
+  return best;
+}
+
+export function extractPolylineNodes(
+  dxf: ParsedDxf | null,
+  userShapes: CadUserShape[],
+  options: NodeNumberingOptions
+): CadNodePoint[] {
+  const tol = Math.max(1e-4, options.toleranceRaw ?? 0.05);
+  const scopeLayer = options.scopeLayer && options.scopeLayer !== "ALL" ? options.scopeLayer : null;
+
+  interface RawNodeBucket {
+    id: string;
+    x: number;
+    y: number;
+    z?: number;
+    is3D: boolean;
+    layers: Set<string>;
+    firstOrder: number;
+    vertexCount: number;
+  }
+
+  const buckets: RawNodeBucket[] = [];
+  let seq = 0;
+
+  const registerVertex = (x: number, y: number, z: number | undefined, layer: string, is3D: boolean) => {
+    if (scopeLayer && layer !== scopeLayer) return;
+    // Match an existing bucket within tolerance (dedupe shared junctions; keep distinct Z for 3D vertical legs)
+    for (const b of buckets) {
+      const dz = z !== undefined && b.z !== undefined ? Math.abs(b.z - z) : 0;
+      if (Math.hypot(b.x - x, b.y - y, dz) <= tol) {
+        b.layers.add(layer);
+        b.vertexCount++;
+        if (is3D) b.is3D = true;
+        if (b.z === undefined && z !== undefined) b.z = z;
+        return;
+      }
+    }
+    const qx = Math.round(x * 100);
+    const qy = Math.round(y * 100);
+    const qz = z !== undefined && Math.abs(z) > 1e-4 ? `_z${Math.round(z * 100)}` : "";
+    const id = `nd-${qx}_${qy}${qz}-${buckets.length}`;
+    buckets.push({
+      id,
+      x,
+      y,
+      z,
+      is3D,
+      layers: new Set([layer]),
+      firstOrder: seq++,
+      vertexCount: 1,
+    });
+  };
+
+  if (dxf) {
+    for (const ent of dxf.entities) {
+      if (ent.kind !== "LWPOLYLINE" && ent.kind !== "POLYLINE") continue;
+      if (ent.closed && !options.includeClosedPolylines) continue;
+      for (const v of ent.vertices) {
+        registerVertex(v.x, v.y, v.z ?? ent.elevation, ent.layer, Boolean(ent.is3D));
+      }
+    }
+  }
+
+  for (const us of userShapes) {
+    if (us.kind === "polyline" || (us.kind === "polygon" && options.includeClosedPolylines)) {
+      for (const p of us.points) {
+        registerVertex(p.x, p.y, undefined, us.layer, false);
+      }
+    }
+  }
+
+  // Sort buckets based on user preference
+  if (options.orderMode === "x") {
+    buckets.sort((a, b) => (Math.abs(a.x - b.x) > tol ? a.x - b.x : b.y - a.y));
+  } else if (options.orderMode === "y") {
+    buckets.sort((a, b) => (Math.abs(a.y - b.y) > tol ? b.y - a.y : a.x - b.x));
+  } else {
+    buckets.sort((a, b) => a.firstOrder - b.firstOrder);
+  }
+
+  const basePrefix = options.prefix.trim() || "N";
+  const startNum = Number.isFinite(options.startNumber) ? Math.floor(options.startNumber) : 1;
+  const step = Number.isFinite(options.step) && (options.step || 0) > 0 ? Math.floor(options.step!) : 1;
+
+  // Separate counters per custom prefix when layerPrefixes overrides are used
+  const counters = new Map<string, number>();
+
+  return buckets.map((b, idx) => {
+    const primaryLayer = Array.from(b.layers)[0] || "";
+    const layerPrefix = options.layerPrefixes?.[primaryLayer]?.trim();
+    const activePrefix = layerPrefix || basePrefix;
+    const currentNum = counters.has(activePrefix) ? counters.get(activePrefix)! : startNum;
+    counters.set(activePrefix, currentNum + step);
+
+    const defaultLabel = `${activePrefix}${currentNum}`;
+    const qz = b.z !== undefined && Math.abs(b.z) > 1e-4 ? `_z${Math.round(b.z * 100)}` : "";
+    const coordKey = `${Math.round(b.x * 100)}_${Math.round(b.y * 100)}${qz}`;
+    const customLabel = options.customLabels?.[coordKey]?.trim() || options.customLabels?.[b.id]?.trim();
+
+    return {
+      id: coordKey,
+      x: b.x,
+      y: b.y,
+      z: b.z,
+      label: customLabel || defaultLabel,
+      defaultLabel,
+      layers: Array.from(b.layers),
+      order: idx,
+      is3D: b.is3D,
+      vertexCount: b.vertexCount,
+    };
+  });
+}
+
 export interface ExtractSegmentsOptions {
   unit: CadUnit;
   nodeSearchRadiusM: number;
@@ -1300,6 +1548,9 @@ export interface ExtractSegmentsOptions {
   blockFilter?: string;
   customPrefix?: string;
   userShapes?: CadUserShape[];
+  autoNodes?: CadNodePoint[];
+  nodeNamingMode?: NodeNamingMode;
+  splitAllVertices?: boolean;
 }
 
 export function extractLayerSegments(
@@ -1309,6 +1560,9 @@ export function extractLayerSegments(
 ): CadSegment[] {
   const scale = UNIT_SCALE_TO_METERS[options.unit];
   const maxDistRaw = options.nodeSearchRadiusM / scale;
+  const autoNodeTolRaw = Math.max(0.05, 0.25 / scale);
+  const autoNodes = options.autoNodes || [];
+  const useAutoNodes = options.nodeNamingMode !== "dxf-text" && autoNodes.length > 0;
   const activeLabels = (dxf?.labels || []).filter(
     (l) => !options.labelLayerFilter || options.labelLayerFilter === "ALL" || l.layer === options.labelLayerFilter
   );
@@ -1321,29 +1575,50 @@ export function extractLayerSegments(
   const prefix = options.customPrefix?.trim();
   const entities = (dxf?.entities || []).filter((e) => e.layer === layerName);
 
+  const resolveEndpointNode = (pt: Pt2D, z?: number): { text: string; nodeId?: string } | null => {
+    if (useAutoNodes) {
+      const auto = findNearestNode(pt, autoNodes, autoNodeTolRaw, z);
+      if (auto) return { text: auto.label, nodeId: auto.id };
+    }
+    const lbl = findNearestLabel(pt, activeLabels, maxDistRaw);
+    if (lbl) return { text: lbl.text };
+    return null;
+  };
+
   const pushLinearEntity = (
     entityId: string,
     pts: Pt2D[],
-    exactLenRaw: number
+    exactLenRaw: number,
+    entityColor?: string,
+    is3D?: boolean,
+    startZ?: number,
+    endZ?: number
   ) => {
     if (pts.length < 2) return;
-    const startLbl = findNearestLabel(pts[0], activeLabels, maxDistRaw);
-    const endLbl = findNearestLabel(pts[pts.length - 1], activeLabels, maxDistRaw);
+    const startHit = resolveEndpointNode(pts[0], startZ);
+    const endHit = resolveEndpointNode(pts[pts.length - 1], endZ);
 
     let autoLabel: string;
     let startNode: string | undefined;
     let endNode: string | undefined;
-    if (startLbl && endLbl && startLbl.text !== endLbl.text) {
-      startNode = startLbl.text;
-      endNode = endLbl.text;
+    let startNodeId: string | undefined;
+    let endNodeId: string | undefined;
+
+    if (startHit && endHit && startHit.text !== endHit.text) {
+      startNode = startHit.text;
+      endNode = endHit.text;
+      startNodeId = startHit.nodeId;
+      endNodeId = endHit.nodeId;
       autoLabel = `Τμήμα ${startNode}-${endNode}`;
-    } else if (startLbl) {
-      startNode = startLbl.text;
+    } else if (startHit) {
+      startNode = startHit.text;
+      startNodeId = startHit.nodeId;
       autoLabel = prefix
         ? `${prefix}${segSeq} (${startNode})`
         : `Τμήμα ${startNode} #${segSeq}`;
-    } else if (endLbl) {
-      endNode = endLbl.text;
+    } else if (endHit) {
+      endNode = endHit.text;
+      endNodeId = endHit.nodeId;
       autoLabel = prefix
         ? `${prefix}${segSeq} (${endNode})`
         : `Τμήμα ${endNode} #${segSeq}`;
@@ -1365,6 +1640,10 @@ export function extractLayerSegments(
       autoLabel,
       startNode,
       endNode,
+      startNodeId,
+      endNodeId,
+      entityColor,
+      is3D,
       rawLengthM: Number((exactLenRaw * scale).toFixed(3)),
       rawAreaM2: 0,
       count: 1,
@@ -1376,21 +1655,34 @@ export function extractLayerSegments(
   };
 
   for (const ent of entities) {
+    const entColor = ent.color || dxf?.layerMap[ent.layer]?.color;
     if (ent.kind === "LINE") {
-      pushLinearEntity(ent.id, [ent.start, ent.end], ent.length);
+      const has3D = Math.abs((ent.z2 ?? 0) - (ent.z1 ?? 0)) > 1e-6;
+      pushLinearEntity(ent.id, [ent.start, ent.end], ent.length, entColor, has3D, ent.z1, ent.z2);
     } else if (ent.kind === "ARC") {
-      pushLinearEntity(ent.id, ent.points, ent.length);
+      pushLinearEntity(ent.id, ent.points, ent.length, entColor);
     } else if (ent.kind === "LWPOLYLINE" || ent.kind === "POLYLINE") {
       if (ent.closed) {
         let lbl = findNearestLabel(ent.centroid, activeLabels, Math.max(maxDistRaw * 2, 1));
         if (!lbl) {
           lbl = activeLabels.find((l) => l.text.length <= 28 && pointInPolygon(l.position, ent.points)) || null;
         }
+        let vertexChain = "";
+        if (!lbl && useAutoNodes && ent.vertices.length <= 12) {
+          const names: string[] = [];
+          for (const v of ent.vertices) {
+            const n = findNearestNode({ x: v.x, y: v.y }, autoNodes, autoNodeTolRaw, v.z ?? ent.elevation);
+            if (n && !names.includes(n.label)) names.push(n.label);
+          }
+          if (names.length >= 2) vertexChain = names.join("-");
+        }
         const autoLabel = lbl
           ? `${lbl.text}`
-          : prefix
-            ? `${prefix}${areaSeq}`
-            : `Πολύγωνο ${areaSeq}`;
+          : vertexChain
+            ? `Πολύγωνο ${vertexChain}`
+            : prefix
+              ? `${prefix}${areaSeq}`
+              : `Πολύγωνο ${areaSeq}`;
         segments.push({
           id: `${ent.id}-a${areaSeq}`,
           entityId: ent.id,
@@ -1398,6 +1690,8 @@ export function extractLayerSegments(
           kind: "area",
           label: autoLabel,
           autoLabel,
+          entityColor: entColor,
+          is3D: ent.is3D,
           rawLengthM: Number((ent.length * scale).toFixed(3)),
           rawAreaM2: Number((ent.area * scale * scale).toFixed(3)),
           count: 1,
@@ -1407,12 +1701,13 @@ export function extractLayerSegments(
         });
         areaSeq++;
       } else if (options.splitPolylineAtNodes && ent.vertices.length >= 2) {
-        // Split polyline at every vertex that sits near a node label (N1 -> N2 -> N3)
-        // OR split into vertex-to-vertex legs when consecutive vertices are tagged
+        // Split at EVERY vertex when auto-vertex mode (or splitAllVertices) is active,
+        // otherwise split only at vertices near DXF text labels.
+        const forceAllVertices = Boolean(options.splitAllVertices || useAutoNodes);
         const splits: number[] = [0];
         for (let vi = 1; vi < ent.vertices.length - 1; vi++) {
           const vp = { x: ent.vertices[vi].x, y: ent.vertices[vi].y };
-          if (findNearestLabel(vp, activeLabels, maxDistRaw)) {
+          if (forceAllVertices || findNearestLabel(vp, activeLabels, maxDistRaw)) {
             splits.push(vi);
           }
         }
@@ -1422,13 +1717,37 @@ export function extractLayerSegments(
           for (let si = 0; si < splits.length - 1; si++) {
             const subVerts = ent.vertices.slice(splits[si], splits[si + 1] + 1);
             const m = buildVerticesMetrics(subVerts, false);
-            pushLinearEntity(`${ent.id}-p${si}`, m.points, m.length);
+            pushLinearEntity(
+              `${ent.id}-p${si}`,
+              m.points,
+              m.length,
+              entColor,
+              ent.is3D,
+              subVerts[0]?.z ?? ent.elevation,
+              subVerts[subVerts.length - 1]?.z ?? ent.elevation
+            );
           }
         } else {
-          pushLinearEntity(ent.id, ent.points, ent.length);
+          pushLinearEntity(
+            ent.id,
+            ent.points,
+            ent.length,
+            entColor,
+            ent.is3D,
+            ent.vertices[0]?.z ?? ent.elevation,
+            ent.vertices[ent.vertices.length - 1]?.z ?? ent.elevation
+          );
         }
       } else {
-        pushLinearEntity(ent.id, ent.points, ent.length);
+        pushLinearEntity(
+          ent.id,
+          ent.points,
+          ent.length,
+          entColor,
+          ent.is3D,
+          ent.vertices[0]?.z ?? ent.elevation,
+          ent.vertices[ent.vertices.length - 1]?.z ?? ent.elevation
+        );
       }
     } else if (ent.kind === "CIRCLE") {
       let lbl = findNearestLabel(ent.center, activeLabels, Math.max(maxDistRaw, ent.radius * 1.5));
@@ -1443,6 +1762,7 @@ export function extractLayerSegments(
         kind: "area",
         label: autoLabel,
         autoLabel,
+        entityColor: entColor,
         rawLengthM: Number((ent.length * scale).toFixed(3)),
         rawAreaM2: Number((ent.area * scale * scale).toFixed(3)),
         count: 1,
@@ -1462,6 +1782,7 @@ export function extractLayerSegments(
           kind: "area",
           label: autoLabel,
           autoLabel,
+          entityColor: entColor,
           rawLengthM: Number((ent.length * scale).toFixed(3)),
           rawAreaM2: Number((ent.area * scale * scale).toFixed(3)),
           count: 1,
@@ -1471,7 +1792,7 @@ export function extractLayerSegments(
         });
         areaSeq++;
       } else {
-        pushLinearEntity(ent.id, ent.points, ent.length);
+        pushLinearEntity(ent.id, ent.points, ent.length, entColor);
       }
     } else if (ent.kind === "HATCH") {
       let lbl = findNearestLabel(ent.centroid, activeLabels, Math.max(maxDistRaw * 2, 1));
@@ -1486,6 +1807,7 @@ export function extractLayerSegments(
         kind: "area",
         label: autoLabel,
         autoLabel,
+        entityColor: entColor,
         rawLengthM: 0,
         rawAreaM2: Number((ent.area * scale * scale).toFixed(3)),
         count: 1,
@@ -1513,6 +1835,7 @@ export function extractLayerSegments(
         label: autoLabel,
         autoLabel,
         blockName: ent.blockName,
+        entityColor: entColor,
         rawLengthM: 0,
         rawAreaM2: 0,
         count: 1,
@@ -1535,6 +1858,7 @@ export function extractLayerSegments(
         kind: "point",
         label: autoLabel,
         autoLabel,
+        entityColor: entColor,
         rawLengthM: 0,
         rawAreaM2: 0,
         count: 1,
@@ -1550,22 +1874,65 @@ export function extractLayerSegments(
   for (const us of options.userShapes || []) {
     if (us.layer !== layerName) continue;
     if (us.kind === "polyline" && us.points.length >= 2) {
-      const len = polylineLength(us.points, false) * scale;
-      const mid = us.points[Math.floor(us.points.length / 2)];
-      segments.push({
-        id: us.id,
-        entityId: us.id,
-        layer: layerName,
-        kind: "segment",
-        label: us.label,
-        autoLabel: us.label,
-        rawLengthM: Number(len.toFixed(3)),
-        rawAreaM2: 0,
-        count: 1,
-        points: us.points,
-        isClosed: false,
-        anchor: mid,
-      });
+      if (options.splitPolylineAtNodes && (options.splitAllVertices || useAutoNodes) && us.points.length > 2) {
+        for (let si = 0; si < us.points.length - 1; si++) {
+          const pA = us.points[si];
+          const pB = us.points[si + 1];
+          const sHit = resolveEndpointNode(pA);
+          const eHit = resolveEndpointNode(pB);
+          const lbl =
+            sHit && eHit && sHit.text !== eHit.text
+              ? `Τμήμα ${sHit.text}-${eHit.text}`
+              : `${us.label} #${si + 1}`;
+          segments.push({
+            id: `${us.id}-v${si}`,
+            entityId: us.id,
+            layer: layerName,
+            kind: "segment",
+            label: lbl,
+            autoLabel: lbl,
+            startNode: sHit?.text,
+            endNode: eHit?.text,
+            startNodeId: sHit?.nodeId,
+            endNodeId: eHit?.nodeId,
+            entityColor: "#38bdf8",
+            rawLengthM: Number((distance2D(pA, pB) * scale).toFixed(3)),
+            rawAreaM2: 0,
+            count: 1,
+            points: [pA, pB],
+            isClosed: false,
+            anchor: { x: (pA.x + pB.x) / 2, y: (pA.y + pB.y) / 2 },
+          });
+        }
+      } else {
+        const len = polylineLength(us.points, false) * scale;
+        const mid = us.points[Math.floor(us.points.length / 2)];
+        const sHit = resolveEndpointNode(us.points[0]);
+        const eHit = resolveEndpointNode(us.points[us.points.length - 1]);
+        const lbl =
+          sHit && eHit && sHit.text !== eHit.text
+            ? `Τμήμα ${sHit.text}-${eHit.text}`
+            : us.label;
+        segments.push({
+          id: us.id,
+          entityId: us.id,
+          layer: layerName,
+          kind: "segment",
+          label: lbl,
+          autoLabel: lbl,
+          startNode: sHit?.text,
+          endNode: eHit?.text,
+          startNodeId: sHit?.nodeId,
+          endNodeId: eHit?.nodeId,
+          entityColor: "#38bdf8",
+          rawLengthM: Number(len.toFixed(3)),
+          rawAreaM2: 0,
+          count: 1,
+          points: us.points,
+          isClosed: false,
+          anchor: mid,
+        });
+      }
     } else if (us.kind === "polygon" && us.points.length >= 3) {
       const area = Math.abs(polygonSignedArea(us.points)) * scale * scale;
       const perim = polylineLength(us.points, true) * scale;
@@ -1576,6 +1943,7 @@ export function extractLayerSegments(
         kind: "area",
         label: us.label,
         autoLabel: us.label,
+        entityColor: "#38bdf8",
         rawLengthM: Number(perim.toFixed(3)),
         rawAreaM2: Number(area.toFixed(3)),
         count: 1,
@@ -1591,6 +1959,7 @@ export function extractLayerSegments(
         kind: "point",
         label: us.label,
         autoLabel: us.label,
+        entityColor: "#38bdf8",
         rawLengthM: 0,
         rawAreaM2: 0,
         count: 1,
@@ -1602,6 +1971,283 @@ export function extractLayerSegments(
   }
 
   return segments;
+}
+
+export interface MergedSegmentSummary {
+  label: string;
+  keptNodes: string[];
+  totalLengthM: number;
+  totalAreaM2: number;
+  totalCount: number;
+  mergedPaths: Pt2D[][];
+  anchor: Pt2D;
+  kind: CadSegment["kind"];
+  is3D: boolean;
+  isClosed: boolean;
+  startNode?: string;
+  endNode?: string;
+  startNodeId?: string;
+  endNodeId?: string;
+}
+
+/**
+ * Merges multiple selected segments into one summary whose label keeps ONLY:
+ *   Start node — any junction node connected to OTHER segments outside the group (or branch >= 3) — End node
+ * Example: N1-N2-N3-N4-N5-N6-N7-N8-N9-N10 where N3 and N5 connect to other segments -> "Τμήμα N1-N3-N5-N10".
+ */
+export function buildMergedSegmentSummary(
+  selectedSegs: CadSegment[],
+  allSegs: CadSegment[]
+): MergedSegmentSummary {
+  if (selectedSegs.length === 0) {
+    return {
+      label: "Τμήμα",
+      keptNodes: [],
+      totalLengthM: 0,
+      totalAreaM2: 0,
+      totalCount: 0,
+      mergedPaths: [],
+      anchor: { x: 0, y: 0 },
+      kind: "segment",
+      is3D: false,
+      isClosed: false,
+    };
+  }
+
+  const coordKey = (p: Pt2D) => `${Math.round(p.x * 100)}_${Math.round(p.y * 100)}`;
+  const getEndKeys = (seg: CadSegment): [string, string] => {
+    const pStart = seg.points[0] || seg.anchor;
+    const pEnd = seg.points[seg.points.length - 1] || seg.anchor;
+    const kStart = seg.startNodeId || (seg.startNode ? `lbl:${seg.startNode}` : `xy:${coordKey(pStart)}`);
+    const kEnd = seg.endNodeId || (seg.endNode ? `lbl:${seg.endNode}` : `xy:${coordKey(pEnd)}`);
+    return [kStart, kEnd];
+  };
+
+  const selectedIdSet = new Set(selectedSegs.map((s) => s.id));
+  const nodeLabelMap = new Map<string, string>();
+  const nodeOrderMap = new Map<string, number>();
+  let seenIdx = 0;
+
+  const registerLabel = (key: string, lbl?: string) => {
+    if (lbl && lbl.trim() && !nodeLabelMap.has(key)) {
+      nodeLabelMap.set(key, lbl.trim());
+    }
+    if (!nodeOrderMap.has(key)) {
+      nodeOrderMap.set(key, seenIdx++);
+    }
+  };
+
+  // Count how many EXTERNAL segments touch each node key (and each fallback 2D coordinate)
+  const externalCount = new Map<string, number>();
+  const externalCoordCount = new Map<string, number>();
+  const bump = (map: Map<string, number>, k: string) => {
+    map.set(k, (map.get(k) || 0) + 1);
+  };
+
+  for (const seg of allSegs) {
+    if (selectedIdSet.has(seg.id)) continue;
+    const [k1, k2] = getEndKeys(seg);
+    bump(externalCount, k1);
+    if (k2 !== k1) bump(externalCount, k2);
+    if (seg.points.length > 0) {
+      const c1 = coordKey(seg.points[0]);
+      const c2 = coordKey(seg.points[seg.points.length - 1]);
+      bump(externalCoordCount, c1);
+      if (c2 !== c1) bump(externalCoordCount, c2);
+    }
+  }
+
+  // Build internal adjacency list for selected segments
+  const internalAdj = new Map<string, Array<{ to: string; segIdx: number }>>();
+  const nodeCoordMap = new Map<string, string>();
+  const addAdj = (from: string, to: string, segIdx: number) => {
+    const arr = internalAdj.get(from) || [];
+    arr.push({ to, segIdx });
+    internalAdj.set(from, arr);
+  };
+
+  for (let i = 0; i < selectedSegs.length; i++) {
+    const seg = selectedSegs[i];
+    const [k1, k2] = getEndKeys(seg);
+    registerLabel(k1, seg.startNode);
+    registerLabel(k2, seg.endNode);
+    if (seg.points.length > 0) {
+      if (!nodeCoordMap.has(k1)) nodeCoordMap.set(k1, coordKey(seg.points[0]));
+      if (!nodeCoordMap.has(k2)) nodeCoordMap.set(k2, coordKey(seg.points[seg.points.length - 1]));
+    }
+    if (k1 !== k2) {
+      addAdj(k1, k2, i);
+      addAdj(k2, k1, i);
+    } else if (!internalAdj.has(k1)) {
+      internalAdj.set(k1, []);
+    }
+  }
+
+  const hasExternalLink = (nodeKey: string): boolean => {
+    if ((externalCount.get(nodeKey) || 0) > 0) return true;
+    // Fallback coordinate check only when key is not an explicit 3D/node ID
+    if (!nodeKey.startsWith("node-")) {
+      const ck = nodeCoordMap.get(nodeKey);
+      if (ck && (externalCoordCount.get(ck) || 0) > 0) return true;
+    }
+    return false;
+  };
+
+  const getInternalDeg = (nodeKey: string): number => (internalAdj.get(nodeKey) || []).length;
+
+  // Choose natural start node: degree-1 node with lowest natural label/order
+  const naturalScore = (key: string): [number, number] => {
+    const lbl = nodeLabelMap.get(key) || "";
+    const m = lbl.match(/(\d+)$/);
+    if (m) return [parseInt(m[1], 10), nodeOrderMap.get(key) ?? 0];
+    return [1e9, nodeOrderMap.get(key) ?? 0];
+  };
+  const compareKeys = (a: string, b: string) => {
+    const [an, ao] = naturalScore(a);
+    const [bn, bo] = naturalScore(b);
+    return an !== bn ? an - bn : ao - bo;
+  };
+
+  const allKeys = Array.from(internalAdj.keys());
+  const endpointKeys = allKeys.filter((k) => getInternalDeg(k) === 1).sort(compareKeys);
+  const startKey = endpointKeys[0] || allKeys.sort(compareKeys)[0];
+
+  // Walk main chain(s) without repeating edges
+  const usedEdge = new Set<number>();
+  const keptNodeKeys: string[] = [];
+  const pushKept = (k: string) => {
+    if (!k) return;
+    if (keptNodeKeys[keptNodeKeys.length - 1] !== k) {
+      keptNodeKeys.push(k);
+    }
+  };
+
+  const walkComponent = (entry: string) => {
+    // Walk iteratively along unvisited edges to build the primary path
+    const chain: string[] = [entry];
+    let curr = entry;
+    while (true) {
+      const neighbors = (internalAdj.get(curr) || []).filter((e) => !usedEdge.has(e.segIdx));
+      if (neighbors.length === 0) break;
+      // Prefer moving toward continuing path (higher degree > 1) or lowest score
+      neighbors.sort((a, b) => compareKeys(a.to, b.to));
+      const pick = neighbors[0];
+      usedEdge.add(pick.segIdx);
+      curr = pick.to;
+      chain.push(curr);
+    }
+
+    // Keep start, true junctions (external link or internal branch >= 3), and end
+    for (let i = 0; i < chain.length; i++) {
+      const k = chain[i];
+      const isEnd = i === 0 || i === chain.length - 1;
+      const isJunction = hasExternalLink(k) || getInternalDeg(k) >= 3;
+      if (isEnd || isJunction) {
+        pushKept(k);
+      }
+    }
+
+    // If internal branches remain unused, walk them too and record their junction/tip nodes
+    for (const k of chain) {
+      while (true) {
+        const branch = (internalAdj.get(k) || []).find((e) => !usedEdge.has(e.segIdx));
+        if (!branch) break;
+        usedEdge.add(branch.segIdx);
+        let tip = branch.to;
+        const branchNodes: string[] = [tip];
+        while (true) {
+          const nextEdges = (internalAdj.get(tip) || []).filter((e) => !usedEdge.has(e.segIdx));
+          if (nextEdges.length === 0) break;
+          nextEdges.sort((a, b) => compareKeys(a.to, b.to));
+          const np = nextEdges[0];
+          usedEdge.add(np.segIdx);
+          tip = np.to;
+          branchNodes.push(tip);
+        }
+        for (let bi = 0; bi < branchNodes.length; bi++) {
+          const bk = branchNodes[bi];
+          if (bi === branchNodes.length - 1 || hasExternalLink(bk) || getInternalDeg(bk) >= 3) {
+            pushKept(bk);
+          }
+        }
+      }
+    }
+  };
+
+  if (startKey) {
+    walkComponent(startKey);
+  }
+  // Handle any disconnected components within the selected segments
+  for (let i = 0; i < selectedSegs.length; i++) {
+    if (usedEdge.has(i)) continue;
+    const [k1] = getEndKeys(selectedSegs[i]);
+    if (k1) walkComponent(k1);
+  }
+
+  // Convert kept keys to readable node names (removing consecutive duplicates and unlabeled keys)
+  const keptNodes: string[] = [];
+  for (const k of keptNodeKeys) {
+    const lbl = nodeLabelMap.get(k);
+    if (!lbl) continue;
+    if (keptNodes[keptNodes.length - 1] !== lbl) {
+      keptNodes.push(lbl);
+    }
+  }
+
+  const label =
+    keptNodes.length >= 2
+      ? `Τμήμα ${keptNodes.join("-")}`
+      : keptNodes.length === 1
+        ? `Τμήμα ${keptNodes[0]}`
+        : `Συγχώνευση (${selectedSegs.length} τμήματα)`;
+
+  // Exact sums (preserving 3D lengths!)
+  const totalLengthM = Number(selectedSegs.reduce((acc, s) => acc + s.rawLengthM, 0).toFixed(4));
+  const totalAreaM2 = Number(selectedSegs.reduce((acc, s) => acc + s.rawAreaM2, 0).toFixed(4));
+  const totalCount = selectedSegs.reduce((acc, s) => acc + s.count, 0);
+  const mergedPaths = selectedSegs.map((s) => s.points).filter((pts) => pts.length > 0);
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const pts of mergedPaths) {
+    for (const p of pts) {
+      if (p.x < minX) minX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y > maxY) maxY = p.y;
+    }
+  }
+  const anchor: Pt2D = Number.isFinite(minX)
+    ? { x: (minX + maxX) / 2, y: (minY + maxY) / 2 }
+    : selectedSegs[0].anchor;
+
+  const firstKind = selectedSegs[0].kind;
+  const allSameKind = selectedSegs.every((s) => s.kind === firstKind);
+  const isClosed =
+    allSameKind && firstKind === "area"
+      ? true
+      : keptNodes.length >= 2 && keptNodes[0] === keptNodes[keptNodes.length - 1];
+
+  return {
+    label,
+    keptNodes,
+    totalLengthM,
+    totalAreaM2,
+    totalCount,
+    mergedPaths,
+    anchor,
+    kind: allSameKind ? firstKind : "segment",
+    is3D: selectedSegs.some((s) => s.is3D),
+    isClosed,
+    startNode: keptNodes[0],
+    endNode: keptNodes[keptNodes.length - 1],
+    startNodeId: keptNodeKeys[0]?.startsWith("node-") ? keptNodeKeys[0] : undefined,
+    endNodeId: keptNodeKeys[keptNodeKeys.length - 1]?.startsWith("node-")
+      ? keptNodeKeys[keptNodeKeys.length - 1]
+      : undefined,
+  };
 }
 
 export function createSampleDxfContent(): string {
@@ -1770,6 +2416,8 @@ KRASPEDA
 LINE
 8
 KRASPEDA
+62
+1
 10
 30.0
 20
@@ -1782,6 +2430,8 @@ KRASPEDA
 LINE
 8
 KRASPEDA
+62
+6
 10
 62.0
 20

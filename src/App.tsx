@@ -600,7 +600,13 @@ export default function App() {
         </header>
 
         {/* Viewport */}
-        <main className="mx-auto w-full max-w-[1280px] flex-1 p-4 sm:p-8">
+        <main
+          className={
+            activeTab === "cad"
+              ? "w-full flex-1 p-2 sm:p-3"
+              : "mx-auto w-full max-w-[1280px] flex-1 p-4 sm:p-8"
+          }
+        >
           {activeTab === "overview" && (
             <ProjectsOverview
               projects={projects}

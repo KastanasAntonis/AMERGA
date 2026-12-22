@@ -76,13 +76,44 @@ export function usePWAInstall() {
     if (!navigator.onLine) return "offline";
     setCheckingUpdate(true);
     try {
-      const reg = registrationRef.current;
-      if (reg) {
-        await reg.update();
-        if (reg.waiting) {
-          setUpdateAvailable(true);
-          return "updated";
+      let hasNewVersion = false;
+
+      // 1. Check live server HTML bundle hash directly (works even with autoUpdate + skipWaiting)
+      const currentScript = Array.from(document.querySelectorAll<HTMLScriptElement>("script[src]"))
+        .map((s) => s.getAttribute("src") || "")
+        .find((src) => src.includes("/assets/index-"));
+
+      try {
+        const res = await fetch(`/?_update=${Date.now()}`, { cache: "no-store" });
+        if (res.ok) {
+          const html = await res.text();
+          const match = html.match(/\/assets\/index-[^"']+\.js/);
+          if (match && currentScript && !currentScript.endsWith(match[0])) {
+            hasNewVersion = true;
+          }
         }
+      } catch {
+        // Ignore HTML probe errors and rely on ServiceWorker registration check
+      }
+
+      // 2. Ask the Service Worker to fetch any updated sw.js & assets
+      const reg =
+        registrationRef.current ||
+        ("serviceWorker" in navigator
+          ? await navigator.serviceWorker.getRegistration()
+          : undefined);
+
+      if (reg) {
+        registrationRef.current = reg;
+        await reg.update();
+        if (reg.waiting || reg.installing) {
+          hasNewVersion = true;
+        }
+      }
+
+      if (hasNewVersion) {
+        setUpdateAvailable(true);
+        return "updated";
       }
       return "latest";
     } catch {
@@ -93,11 +124,22 @@ export function usePWAInstall() {
   }, []);
 
   const applyUpdate = useCallback(async () => {
-    if (updateSwRef.current) {
-      await updateSwRef.current(true);
-    } else {
-      window.location.reload();
+    try {
+      if (updateSwRef.current) {
+        await updateSwRef.current(true);
+      }
+      if ("caches" in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k)));
+      }
+      if ("serviceWorker" in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((r) => r.update().catch(() => undefined)));
+      }
+    } catch {
+      // Fall through to hard reload
     }
+    window.location.reload();
   }, []);
 
   return {

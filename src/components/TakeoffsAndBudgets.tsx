@@ -20,7 +20,9 @@ import {
   X,
   FileText,
   FileUp,
+  ArrowRightLeft,
 } from "lucide-react";
+import { ArticlePickerModal, type ArticlePickerSelection } from "./ArticlePickerModal";
 import type {
   BoqItem,
   BudgetTier,
@@ -79,6 +81,16 @@ export const TakeoffsAndBudgets: React.FC<TakeoffsAndBudgetsProps> = ({
   const [pickerSearch, setPickerSearch] = useState("");
   const [pickerLibFilter, setPickerLibFilter] = useState<string>("ALL");
   const [pickerSelectedIds, setPickerSelectedIds] = useState<Record<string, boolean>>({});
+
+  // Bulk Move Rows to Another Article state
+  const [selectedRowIds, setSelectedRowIds] = useState<Record<string, boolean>>({});
+  const [movePickerTarget, setMovePickerTarget] = useState<{
+    title: string;
+    subtitle: string;
+    rowIds: string[];
+    excludeBoqId?: string;
+  } | null>(null);
+  const [moveNotice, setMoveNotice] = useState<string | null>(null);
 
   const measurements = project.measurements || [];
   const financials = useMemo(() => calculateProjectFinancials(project), [project]);
@@ -200,7 +212,125 @@ export const TakeoffsAndBudgets: React.FC<TakeoffsAndBudgetsProps> = ({
 
   const handleDeleteRow = (boqItemId: string, rowId: string) => {
     const next = measurements.filter((r) => r.id !== rowId);
+    setSelectedRowIds((prev) => {
+      if (!prev[rowId]) return prev;
+      const copy = { ...prev };
+      delete copy[rowId];
+      return copy;
+    });
     syncMeasurementsAndProject(next, boqItemId, activePhase);
+  };
+
+  const activePhaseRowIds = useMemo(
+    () => measurements.filter((m) => m.phase === activePhase).map((m) => m.id),
+    [activePhase, measurements]
+  );
+
+  const selectedActiveRowIds = useMemo(
+    () => activePhaseRowIds.filter((id) => Boolean(selectedRowIds[id])),
+    [activePhaseRowIds, selectedRowIds]
+  );
+
+  const toggleRowSelected = (rowId: string) => {
+    setSelectedRowIds((prev) => {
+      const next = { ...prev };
+      if (next[rowId]) delete next[rowId];
+      else next[rowId] = true;
+      return next;
+    });
+  };
+
+  const toggleManyRowsSelected = (rowIds: string[]) => {
+    setSelectedRowIds((prev) => {
+      const allSelected = rowIds.length > 0 && rowIds.every((id) => Boolean(prev[id]));
+      const next = { ...prev };
+      for (const id of rowIds) {
+        if (allSelected) delete next[id];
+        else next[id] = true;
+      }
+      return next;
+    });
+  };
+
+  const handleBulkMoveRowsToArticle = (rowIds: string[], selection: ArticlePickerSelection) => {
+    if (rowIds.length === 0) return;
+    if (selection.type !== "boq" && selection.type !== "library") return;
+
+    const projectTier = resolveProjectTier(project);
+    let nextCategories = [...orderedCategories];
+    let nextBoq = [...project.boqItems];
+    let targetBoq: BoqItem | undefined;
+
+    if (selection.type === "boq" && selection.boqItem) {
+      targetBoq = nextBoq.find((b) => b.id === selection.boqItem!.id);
+    } else if (selection.type === "library" && selection.libraryArticle) {
+      const art = selection.libraryArticle;
+      targetBoq = nextBoq.find(
+        (b) => b.code.trim().toUpperCase() === art.code.trim().toUpperCase()
+      );
+      if (!targetBoq) {
+        const cat = (art.category || "ΓΕΝΙΚΕΣ ΕΡΓΑΣΙΕΣ").trim();
+        if (!nextCategories.some((c) => c.toLowerCase() === cat.toLowerCase())) {
+          nextCategories = [...nextCategories, cat];
+        }
+        const price = getPriceForTier(art, projectTier);
+        const createdBoq: BoqItem = {
+          id: `boq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          code: art.code,
+          description: art.description,
+          unit: art.unit,
+          unitPrice: price,
+          contractQty: 0,
+          prevCertifiedQty: 0,
+          currentQty: 0,
+          workCategory: cat,
+          priceAnalysis: art.priceAnalysis ? art.priceAnalysis.map((c) => ({ ...c })) : undefined,
+        };
+        targetBoq = createdBoq;
+        nextBoq = orderBoqItemsByCategories([...nextBoq, createdBoq], nextCategories);
+      }
+    }
+
+    if (!targetBoq) return;
+    const destBoq = targetBoq;
+
+    const rowIdSet = new Set(rowIds);
+    const touchedBoqIds = new Set<string>([destBoq.id]);
+    const nextMeasurements = measurements.map((row) => {
+      if (!rowIdSet.has(row.id)) return row;
+      touchedBoqIds.add(row.boqItemId);
+      const moved: MeasurementRow = { ...row, boqItemId: destBoq.id };
+      return sanitizeMeasurementRowForUnit(moved, destBoq.unit);
+    });
+
+    const updatedBoq = nextBoq.map((item) => {
+      if (!touchedBoqIds.has(item.id)) return item;
+      const promSum = nextMeasurements
+        .filter((m) => m.boqItemId === item.id && m.phase === "prometrisi")
+        .reduce((acc, r) => acc + computeMeasurementLineQty(r), 0);
+      const epimSum = nextMeasurements
+        .filter((m) => m.boqItemId === item.id && m.phase === "epimetrisi")
+        .reduce((acc, r) => acc + computeMeasurementLineQty(r), 0);
+      return {
+        ...item,
+        contractQty: Math.max(0, Number(promSum.toFixed(2))),
+        currentQty: Math.max(0, Number(epimSum.toFixed(2))),
+      };
+    });
+
+    onUpdateProject({
+      ...project,
+      workCategories: nextCategories,
+      boqItems: updatedBoq,
+      measurements: nextMeasurements,
+    });
+
+    setCollapsedItems((prev) => ({ ...prev, [destBoq.id]: false }));
+    setSelectedRowIds({});
+    setMoveNotice(
+      `Μεταφέρθηκαν ${rowIds.length} γραμμές στο άρθρο ${destBoq.code} (${destBoq.unit}).`
+    );
+    window.setTimeout(() => setMoveNotice(null), 5000);
   };
 
   const parseDimInput = (raw: string): number | null => {
@@ -620,6 +750,25 @@ export const TakeoffsAndBudgets: React.FC<TakeoffsAndBudgetsProps> = ({
                 </span>
               </button>
 
+              {rows.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setMovePickerTarget({
+                      title: `Μεταφορά όλων των γραμμών από «${item.code}»`,
+                      subtitle: `Θα μεταφερθούν ${rows.length} γραμμές ${activePhase === "prometrisi" ? "προμέτρησης" : "επιμέτρησης"} στο άρθρο που θα επιλέξετε.`,
+                      rowIds: rows.map((r) => r.id),
+                      excludeBoqId: item.id,
+                    })
+                  }
+                  title="Μετακίνηση όλων των γραμμών αυτού του άρθρου σε άλλο άρθρο"
+                  className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-[11px] font-semibold text-blue-900 hover:bg-blue-100 whitespace-nowrap shrink-0 no-print"
+                >
+                  <ArrowRightLeft className="h-3 w-3" />
+                  <span>Αλλαγή Άρθρου ({rows.length})</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => handleAddRow(item)}
@@ -664,6 +813,20 @@ export const TakeoffsAndBudgets: React.FC<TakeoffsAndBudgetsProps> = ({
                     <table className="w-full border-collapse text-left">
                       <thead>
                         <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                          <th className="px-2 py-2 w-8 text-center no-print">
+                            <button
+                              type="button"
+                              onClick={() => toggleManyRowsSelected(rows.map((r) => r.id))}
+                              className="inline-flex items-center justify-center text-slate-400 hover:text-blue-800"
+                              title="Επιλογή / αποεπιλογή όλων των γραμμών αυτού του άρθρου"
+                            >
+                              {rows.length > 0 && rows.every((r) => Boolean(selectedRowIds[r.id])) ? (
+                                <CheckSquare className="h-3.5 w-3.5 text-amber-600" />
+                              ) : (
+                                <Square className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                          </th>
                           <th className="px-2 py-2 w-10 text-center">Α/Α</th>
                           <th className="px-3 py-2 min-w-[200px]">Θέση / Περιγραφή Τμήματος</th>
                           <th className="px-2 py-2 w-16 text-center">+ / -</th>
@@ -684,8 +847,28 @@ export const TakeoffsAndBudgets: React.FC<TakeoffsAndBudgetsProps> = ({
                       <tbody className="divide-y divide-slate-100 text-xs">
                         {rows.map((row, rIdx) => {
                           const rowQty = computeMeasurementLineQty(row);
+                          const isRowSelected = Boolean(selectedRowIds[row.id]);
                           return (
-                            <tr key={row.id} className="hover:bg-slate-50/70">
+                            <tr
+                              key={row.id}
+                              className={isRowSelected ? "bg-amber-50/80 hover:bg-amber-50" : "hover:bg-slate-50/70"}
+                            >
+                              <td className="px-2 py-1.5 text-center no-print">
+                                <button
+                                  type="button"
+                                  onClick={() => toggleRowSelected(row.id)}
+                                  className={`inline-flex items-center justify-center ${
+                                    isRowSelected ? "text-amber-600" : "text-slate-300 hover:text-slate-600"
+                                  }`}
+                                  title="Επιλογή γραμμής για μαζική μεταφορά σε άλλο άρθρο"
+                                >
+                                  {isRowSelected ? (
+                                    <CheckSquare className="h-3.5 w-3.5" />
+                                  ) : (
+                                    <Square className="h-3.5 w-3.5" />
+                                  )}
+                                </button>
+                              </td>
                               <td className="px-2 py-1.5 text-center font-mono text-[11px] text-slate-500">
                                 {toRomanNumeral(rIdx + 1)})
                               </td>
@@ -953,7 +1136,22 @@ export const TakeoffsAndBudgets: React.FC<TakeoffsAndBudgetsProps> = ({
             </button>
           </form>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {activePhaseRowIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => toggleManyRowsSelected(activePhaseRowIds)}
+                className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 whitespace-nowrap"
+                title="Επιλογή όλων των γραμμών προμέτρησης για μαζική μεταφορά σε άλλο άρθρο"
+              >
+                <CheckSquare className="h-3.5 w-3.5" />
+                <span>
+                  {selectedActiveRowIds.length === activePhaseRowIds.length
+                    ? "Αποεπιλογή όλων"
+                    : `Επιλογή όλων (${activePhaseRowIds.length})`}
+                </span>
+              </button>
+            )}
             <span className="text-xs font-medium text-slate-500">
               {orderedCategories.length > 0
                 ? `${orderedCategories.length} Κατηγορίες · ${project.boqItems.length} Άρθρα`
@@ -969,6 +1167,19 @@ export const TakeoffsAndBudgets: React.FC<TakeoffsAndBudgetsProps> = ({
             </button>
           </div>
         </div>
+
+        {moveNotice && (
+          <div className="flex items-center justify-between gap-2 border-b border-emerald-200 bg-emerald-50 px-5 py-2.5 text-xs font-semibold text-emerald-900 no-print">
+            <span>{moveNotice}</span>
+            <button
+              type="button"
+              onClick={() => setMoveNotice(null)}
+              className="text-emerald-700 hover:text-emerald-950"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
 
         {/* Hierarchical Tree Body */}
         <div className="p-4 sm:p-5 space-y-4">
@@ -2144,6 +2355,53 @@ export const TakeoffsAndBudgets: React.FC<TakeoffsAndBudgetsProps> = ({
           </div>
         </div>
       )}
+
+      {/* Floating Bulk Move Bar when 1+ measurement rows are selected */}
+      {selectedActiveRowIds.length > 0 && (
+        <div className="fixed bottom-5 left-1/2 z-[90] flex -translate-x-1/2 flex-wrap items-center gap-3 rounded-2xl border border-amber-400 bg-slate-900/95 px-5 py-3 text-xs text-white shadow-2xl no-print">
+          <span className="rounded-lg bg-amber-400/20 px-2.5 py-1 font-mono font-bold text-amber-300">
+            {selectedActiveRowIds.length} επιλεγμένες γραμμές
+          </span>
+          <button
+            type="button"
+            onClick={() =>
+              setMovePickerTarget({
+                title: `Μαζική Μεταφορά ${selectedActiveRowIds.length} Γραμμών σε Άλλο Άρθρο`,
+                subtitle: "Όλες οι επιλεγμένες προμετρήσεις θα μετακινηθούν ταυτόχρονα και τα σύνολα όλων των άρθρων θα ενημερωθούν αυτόματα.",
+                rowIds: selectedActiveRowIds,
+              })
+            }
+            className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white hover:bg-blue-500"
+          >
+            <ArrowRightLeft className="h-3.5 w-3.5" />
+            <span>Αλλαγή Άρθρου ({selectedActiveRowIds.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSelectedRowIds({})}
+            className="rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:bg-white/10 hover:text-white"
+          >
+            Καθαρισμός
+          </button>
+        </div>
+      )}
+
+      {/* Wide Full-Text Article Picker Modal for Bulk Moving Measurement Rows */}
+      <ArticlePickerModal
+        open={movePickerTarget !== null}
+        onClose={() => setMovePickerTarget(null)}
+        title={movePickerTarget?.title || "Επιλογή Άρθρου"}
+        subtitle={movePickerTarget?.subtitle}
+        project={project}
+        libraryArticles={libraryArticles}
+        selectedBoqItemId={movePickerTarget?.excludeBoqId}
+        onSelect={(selection) => {
+          if (movePickerTarget) {
+            handleBulkMoveRowsToArticle(movePickerTarget.rowIds, selection);
+          }
+          setMovePickerTarget(null);
+        }}
+      />
     </div>
   );
 };
